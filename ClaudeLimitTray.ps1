@@ -7,25 +7,40 @@ function Save-Credentials($doc) {
   $tmp=$credPath+'.tmp.'+[guid]::NewGuid().ToString('N')
   $json=ConvertTo-Json -InputObject $doc -Depth 100
   [IO.File]::WriteAllText($tmp,$json,(New-Object Text.UTF8Encoding($false)))
-  try { if(Test-Path -LiteralPath $credPath) { [IO.File]::Replace($tmp,$credPath,$null) } else { [IO.File]::Move($tmp,$credPath) } } finally { if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force} }
+  try { if(Test-Path -LiteralPath $credPath) { [IO.File]::Replace($tmp,$credPath,[NullString]::Value) } else { [IO.File]::Move($tmp,$credPath) } } finally { if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force} }
 }
 function Read-Creds { Get-Content -Raw -LiteralPath $credPath | ConvertFrom-Json }
+$script:refreshBackoffMin=0; $script:nextRefreshAt=[DateTime]::MinValue
 function Refresh-Token($doc) {
+  # Sunucuyu yormamak için: başarısız yenilemeden sonra 15 dk, sonra 30, 60, en çok 120 dk bekle
+  if([DateTime]::Now -lt $script:nextRefreshAt){ throw ("Anahtar yenilenemedi; {0:HH:mm}'de tekrar denenecek. Hemen düzeltmek için bir terminalde 'claude' açıp kapatın." -f $script:nextRefreshAt) }
   $body=@{grant_type='refresh_token';refresh_token=$doc.claudeAiOauth.refreshToken;client_id=$clientId} | ConvertTo-Json -Compress
-  foreach($url in @('https://console.anthropic.com/v1/oauth/token','https://platform.claude.com/v1/oauth/token')) {
-    try { $x=Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json' -Body $body; break }
-    catch { if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404){continue}; throw }
+  $x=$null; $lastErr=$null
+  foreach($url in @('https://platform.claude.com/v1/oauth/token','https://console.anthropic.com/v1/oauth/token')) {
+    try { $x=Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json' -Body $body -UserAgent 'ClaudeLimitTray'; break }
+    catch { $lastErr=$_ }
   }
-  if(!$x.access_token -or !$x.refresh_token){throw 'Token refresh response incomplete'}
+  if(!$x -or !$x.access_token -or !$x.refresh_token){
+    $script:refreshBackoffMin=if($script:refreshBackoffMin -eq 0){15}else{[Math]::Min(120,$script:refreshBackoffMin*2)}
+    $script:nextRefreshAt=[DateTime]::Now.AddMinutes($script:refreshBackoffMin)
+    $why=if($lastErr -and "$lastErr" -match 'rate_limit'){'sunucu şimdilik reddediyor (rate limit)'}else{'yenileme başarısız'}
+    throw ("Anahtar süresi doldu, $why. {0:HH:mm}'de tekrar denenecek; hemen düzeltmek için 'claude' açıp kapatın." -f $script:nextRefreshAt)
+  }
+  $script:refreshBackoffMin=0; $script:nextRefreshAt=[DateTime]::MinValue
   $doc.claudeAiOauth.accessToken=$x.access_token; $doc.claudeAiOauth.refreshToken=$x.refresh_token
   $doc.claudeAiOauth.expiresAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+([long]$x.expires_in*1000)
   Save-Credentials $doc
 }
 function Get-Usage {
-  $d=Read-Creds
-  if([long]$d.claudeAiOauth.expiresAt -lt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){Refresh-Token $d}
-  for($i=0;$i -lt 2;$i++) { try { return Invoke-RestMethod -Method Get -Uri 'https://api.anthropic.com/api/oauth/usage' -Headers @{Authorization="Bearer $($d.claudeAiOauth.accessToken)";'anthropic-beta'='oauth-2025-04-20'} } catch { if($i -eq 0 -and $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){$d=Read-Creds;Refresh-Token $d;continue};throw } }
+  $d=Read-Creds   # her seferinde yeniden oku: Claude Code anahtarı kendisi yenilemiş olabilir
+  $refreshed=$false
+  if([long]$d.claudeAiOauth.expiresAt -lt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+60000){ Refresh-Token $d; $refreshed=$true }
+  for($i=0;$i -lt 2;$i++) {
+    try { return Invoke-RestMethod -Method Get -Uri 'https://api.anthropic.com/api/oauth/usage' -UserAgent 'ClaudeLimitTray' -Headers @{Authorization="Bearer $($d.claudeAiOauth.accessToken)";'anthropic-beta'='oauth-2025-04-20'} }
+    catch { if($i -eq 0 -and -not $refreshed -and $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){ $d=Read-Creds; Refresh-Token $d; $refreshed=$true; continue }; throw }
+  }
 }
+function Get-Pct($w){ if(!$w){return 0}; if($w.resets_at){ try{ if([DateTimeOffset]::Parse([string]$w.resets_at) -lt [DateTimeOffset]::Now){return 0} }catch{} }; [double]$w.utilization }
 function Fmt-Reset($v) { if(!$v){return 'bilinmiyor'}; try{return ([DateTimeOffset]::Parse($v).ToLocalTime().ToString('ddd HH:mm'))}catch{return [string]$v} }
 function Fmt-Left($v) { if(!$v){return ''}; try{$t=[DateTimeOffset]::Parse($v)-[DateTimeOffset]::Now; if($t.TotalMinutes -lt 0){return 'sıfırlandı'}; if($t.TotalDays -ge 1){return ('{0}g {1}s sonra' -f [int][Math]::Floor($t.TotalDays),$t.Hours)}; return ('{0}s {1}dk sonra' -f [int][Math]::Floor($t.TotalHours),$t.Minutes)}catch{return ''} }
 function Get-DetailText($u) {
@@ -107,7 +122,7 @@ function New-TrayBitmap([int]$n,$u,[bool]$bad,[Drawing.Color]$mainColor,[Drawing
   $g.SmoothingMode='AntiAlias'; $g.Clear([Drawing.Color]::Transparent)
   $s=$n/32.0; $c=$n/2.0
   $path=New-RoundPath 0 0 $n $n (7*$s); $b=New-Object Drawing.SolidBrush($C_bg); $g.FillPath($b,$path); $b.Dispose(); $path.Dispose()
-  $p5=0;$pw=0; if($u){$p5=[double]$u.five_hour.utilization;$pw=[double]$u.seven_day.utilization}
+  $p5=0;$pw=0; if($u){$p5=Get-Pct $u.five_hour;$pw=Get-Pct $u.seven_day}
   $c5=if($bad){$C_gray}else{Get-RingColor $p5 $mainColor}; $cw=if($bad){$C_gray}else{Get-RingColor $pw $weekColor}
   Draw-Ring $g $c $c (11.5*$s) (4*$s) $p5 $c5
   Draw-Ring $g $c $c (5.5*$s) (3.5*$s) $pw $cw
@@ -121,9 +136,9 @@ function Draw-Panel($g,[double]$S,$st){
   $g.SmoothingMode='AntiAlias'; $g.TextRenderingHint='AntiAlias'; $g.Clear($C_bg)
   $white=New-Object Drawing.SolidBrush([Drawing.Color]::White); $sub=New-Object Drawing.SolidBrush($C_sub)
   $g.DrawString($st.title,$F_title,$white,[float](18*$S),[float](14*$S))
-  if($st.err){ $rt='Bağlantı yok  ↻'; $rb=New-Object Drawing.SolidBrush($C_orange) } elseif($st.updated){ $rt=($st.statusFmt -f $st.updated)+'  ↻'; $rb=$sub } else { $rt='Yükleniyor…'; $rb=$sub }
+  if($st.err){ $rt=$(if($st.updated){'{0:HH:mm} · güncellenemedi  ↻' -f $st.updated}else{'Güncellenemedi  ↻'}); $rb=New-Object Drawing.SolidBrush($C_orange) } elseif($st.updated){ $rt=($st.statusFmt -f $st.updated)+'  ↻'; $rb=$sub } else { $rt='Yükleniyor…'; $rb=$sub }
   $sz=$g.MeasureString($rt,$F_small); $g.DrawString($rt,$F_small,$rb,[float](($PW-18)*$S-$sz.Width),[float](17*$S))
-  $p5=0;$pw=0; if($u){$p5=[double]$u.five_hour.utilization;$pw=[double]$u.seven_day.utilization}
+  $p5=0;$pw=0; if($u){$p5=Get-Pct $u.five_hour;$pw=Get-Pct $u.seven_day}
   $c5=Get-RingColor $p5 $st.mainColor; $cw=Get-RingColor $pw $st.weekColor
   $cx=[float](80*$S); $cy=[float](118*$S)
   Draw-Ring $g $cx $cy ([float](52*$S)) ([float](14*$S)) $p5 $c5
@@ -180,7 +195,7 @@ function Poll($st){
   try{
     $u=& $st.fetch; $st.usage=$u; $st.err=''
     $st.updated=if($u.asof){$u.asof}else{Get-Date}
-    $st.ni.Text=('{0}: 5 saat %{1} · Haftalık %{2}' -f $st.name,[Math]::Round([double]$u.five_hour.utilization),[Math]::Round([double]$u.seven_day.utilization))
+    $st.ni.Text=('{0}: 5 saat %{1} · Haftalık %{2}' -f $st.name,[Math]::Round((Get-Pct $u.five_hour)),[Math]::Round((Get-Pct $u.seven_day)))
   }catch{
     $st.err=$_.Exception.Message
     $st.ni.Text=($st.name+': '+$st.err).Substring(0,[Math]::Min(63,($st.name+': '+$st.err).Length))
