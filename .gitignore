@@ -1,0 +1,5 @@
+# Never commit: login credentials and backups
+credentials*.json
+*.credentials.json
+*.bak
+*.tmp.*
