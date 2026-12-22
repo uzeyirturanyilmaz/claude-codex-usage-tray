@@ -3,3 +3,6 @@ credentials*.json
 *.credentials.json
 *.bak
 *.tmp.*
+
+# Built by install.ps1
+ClaudeLimitTray.exe

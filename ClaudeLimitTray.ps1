@@ -1,4 +1,4 @@
-﻿param([switch]$Once,[string]$Preview)
+﻿param([switch]$Once,[string]$Preview,[string]$IconFile,[string]$ExePath)
 $ErrorActionPreference='Stop'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $credPath=Join-Path $HOME '.claude\.credentials.json'
@@ -180,6 +180,16 @@ if($Preview){
   $g.Dispose(); $sheet.Save(($Preview -replace '\.png$','-icon.png')); $sheet.Dispose(); exit
 }
 
+if($IconFile){ # exe simgesi: çok boyutlu .ico (PNG girişli)
+  $u=[pscustomobject]@{five_hour=@{utilization=70.0};seven_day=@{utilization=45.0}}
+  $imgs=@(foreach($n in 16,20,24,32,48,64,256){ $b=New-TrayBitmap $n $u $false $C_claude $C_claudeLt; $ms=New-Object IO.MemoryStream; $b.Save($ms,[Drawing.Imaging.ImageFormat]::Png); $b.Dispose(); @{n=$n;d=$ms.ToArray()} })
+  $w=New-Object IO.BinaryWriter([IO.File]::Create($IconFile))
+  $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$imgs.Count); $off=6+16*$imgs.Count
+  foreach($i in $imgs){ $w.Write([byte]($i.n%256)); $w.Write([byte]($i.n%256)); $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]32); $w.Write([uint32]$i.d.Length); $w.Write([uint32]$off); $off+=$i.d.Length }
+  foreach($i in $imgs){ $w.Write([byte[]]$i.d) }
+  $w.Close(); exit
+}
+
 $mutex=New-Object Threading.Mutex($false,'ClaudeLimitTray.SingleInstance'); if(!$mutex.WaitOne(0)){exit}
 [void][CLT.Native]::SetProcessDPIAware()
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -213,6 +223,7 @@ function Show-Panel($st){
   $form.Show(); $form.Activate(); $form.Invalidate()
 }
 
+if(!$ExePath){$ExePath=Join-Path $PSScriptRoot 'ClaudeLimitTray.exe'}
 $startupPath=[Environment]::GetFolderPath('Startup');$lnk=Join-Path $startupPath 'ClaudeLimitTray.lnk'
 $codexDir=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path $HOME '.codex'}
 $states=@($claudeState); if(Test-Path (Join-Path $codexDir 'sessions')){ $states=@($codexState)+$states }
@@ -232,7 +243,7 @@ foreach($st in $states){
   $mRefresh=$menu.Items.Add('Yenile'); $mRefresh.Tag=$st; $mRefresh.add_Click({ Poll $this.Tag })
   $mDetail=$menu.Items.Add('Detay');  $mDetail.Tag=$st;  $mDetail.add_Click({ Show-Panel $this.Tag })
   $mStart=$menu.Items.Add('Başlangıçta çalıştır'); $mStart.CheckOnClick=$true; $mStart.Checked=Test-Path $lnk
-  $mStart.add_Click({ $w=New-Object -ComObject WScript.Shell; if($this.Checked){$s=$w.CreateShortcut($lnk);$s.TargetPath='wscript.exe';$s.Arguments=('"'+(Join-Path $PSScriptRoot 'start.vbs')+'"');$s.Save()}elseif(Test-Path $lnk){Remove-Item -LiteralPath $lnk -Force} })
+  $mStart.add_Click({ $w=New-Object -ComObject WScript.Shell; if($this.Checked){$s=$w.CreateShortcut($lnk);$s.TargetPath=$ExePath;$s.WorkingDirectory=Split-Path $ExePath;$s.Save()}elseif(Test-Path $lnk){Remove-Item -LiteralPath $lnk -Force} })
   $mQuit=$menu.Items.Add('Çıkış'); $mQuit.add_Click({ foreach($o in $states){ $o.ni.Visible=$false; $o.ni.Dispose() }; [Windows.Forms.Application]::Exit() })
   $menu.add_Opening({ $this.Items[2].Checked=Test-Path $lnk })
   $ni.ContextMenuStrip=$menu
