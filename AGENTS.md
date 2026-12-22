@@ -25,3 +25,5 @@ Development notes:
 - `ClaudeLimitTray.ps1 -Once` prints current Claude usage and exits.
 - `ClaudeLimitTray.ps1 -Preview <file.png>` renders the panels and icons to PNG with sample Claude data (no network); use it to check visual changes.
 - Keep `.ps1` files saved as UTF-8 **with BOM** (Windows PowerShell 5.1 needs it for Turkish characters).
+- `install.ps1` compiles `Launcher.cs` into `ClaudeLimitTray.exe` with `ClaudeLimitTray.ps1` embedded: rerun it after editing the script.
+- `ClaudeLimitTray.ps1 -IconFile app.ico` regenerates the exe icon.

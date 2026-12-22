@@ -18,7 +18,7 @@ git clone https://github.com/uzeyirturanyilmaz/claude-codex-usage-tray.git "$HOM
 powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\ClaudeLimitTray\install.ps1"
 ```
 
-`install.ps1` limitleri bir kez ekrana yazarak test eder, Windows açılışına ekler ve uygulamayı başlatır. Başlangıca eklemek istemezseniz `-NoStartup` verin.
+`install.ps1` `ClaudeLimitTray.exe`'yi derler (ek araç gerekmez), limitleri bir kez ekrana yazarak test eder, Başlat menüsüne ve Windows açılışına ekler, uygulamayı başlatır. Sonradan Başlat menüsünden **Claude Limit Tray** ile açabilir, otomatik başlamayı Ayarlar > Uygulamalar > Başlangıç'tan yönetebilirsiniz. Başlangıca eklemek istemezseniz `-NoStartup` verin.
 
 Kaldırmak için:
 
